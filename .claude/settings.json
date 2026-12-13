@@ -1,0 +1,46 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go run:*)",
+      "Bash(go mod tidy)",
+      "Bash(go mod download)",
+      "Bash(go get:*)",
+      "Bash(gofmt:*)",
+      "Bash(goimports:*)",
+      "Bash(golangci-lint run:*)",
+      "Bash(make build)",
+      "Bash(make test)",
+      "Bash(make test-int)",
+      "Bash(make lint)",
+      "Bash(make fmt)",
+      "Bash(./bin/bunker:*)",
+      "Bash(docker ps:*)",
+      "Bash(docker images:*)",
+      "Bash(docker logs:*)",
+      "Bash(git status)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "ask": [
+      "Bash(docker run:*)",
+      "Bash(docker exec:*)",
+      "Bash(docker rm:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(./scripts/install-pg-client.sh:*)"
+    ],
+    "deny": [
+      "Bash(sudo:*)",
+      "Read(./**/*.key)",
+      "Read(./**/*.age-identity)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Read(~/.config/bunker/*.key)",
+      "Read(~/.ssh/id_*)"
+    ]
+  }
+}

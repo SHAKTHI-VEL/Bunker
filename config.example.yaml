@@ -1,0 +1,168 @@
+# bunker example configuration
+# Default location: ~/.config/bunker/config.yaml  (override with --config or BUNKER_CONFIG)
+# Any value can be overridden by env, e.g. BUNKER_STORAGES_S3_MAIN_BUCKET
+
+databases:
+  orders-db:
+    type: postgres
+    database: orders
+    user: postgres
+    password_env: ORDERS_DB_PASSWORD   # read from env; never put passwords in this file
+    format: custom                     # custom | plain
+    executor:
+      type: docker-exec                # local | docker-exec | docker-sidecar | auto
+      container: orders-postgres       # or: label: "app=orders-db"
+      docker_host: unix:///var/run/docker.sock
+
+  # Connection settings reach the tools as PG* environment variables, never as command-line
+  # arguments. Database names may not contain "=" or look like a URI (libpq would read them
+  # as a connection string). passfile only works with the local and auto executors: a
+  # container cannot read a file on this host, so use password_env there.
+
+  analytics:
+    type: postgres
+    host: 10.0.1.20
+    port: 5432
+    database: analytics
+    user: backup
+    passfile: ~/.pgpass
+    format: plain
+    executor:
+      type: auto                       # local if pg_dump is installed and new enough, else docker-sidecar
+      # image: registry.internal/postgres   # docker-sidecar only: repository without a tag; the server's version is the tag
+      # pg_bin_dir: /usr/lib/postgresql/16/bin   # optional: force a specific client tool folder
+
+  # A database running in Kubernetes: pg_dump runs inside its pod (needs sh there), using KUBECONFIG,
+  # ~/.kube/config or the in-cluster service account. RBAC: get/list pods, get/create pods/exec.
+  billing:
+    type: postgres
+    database: billing
+    user: postgres
+    password_env: BILLING_DB_PASSWORD
+    format: custom
+    executor:
+      type: kube-exec
+      namespace: databases
+      label: "app=billing-db,role=primary"  # must match exactly one running pod; or: pod: billing-db-0
+      # container: postgres                 # needed when the pod has more than one container
+      # kube_context: prod                  # default: the current context
+
+  # MySQL (mysqldump, mysql) or MariaDB (mariadb-dump, mariadb): use the type that matches the server.
+  # Plain SQL only; any executor. A failed restore is NOT rolled back.
+  shop:
+    type: mariadb                      # or: mysql
+    database: shop
+    user: backup
+    password_env: SHOP_DB_PASSWORD
+    executor:
+      type: docker-exec
+      container: shop-mariadb
+
+  # MongoDB (mongodump, mongorestore, mongosh). Any executor.
+  events:
+    type: mongodb
+    database: events
+    user: backup
+    password_env: EVENTS_DB_PASSWORD
+    auth_database: admin               # where the user is defined
+    executor:
+      type: docker-exec
+      container: events-mongo
+
+storages:
+  local-nfs:
+    type: local
+    path: /mnt/nfs/backups             # absolute path; NFS is just a mounted path. It must already exist:
+                                       # bunker never creates it, so an unmounted share cannot silently
+                                       # fill the local disk. Symlinks inside it are never followed.
+  s3-main:
+    type: s3
+    bucket: my-db-backups
+    region: ap-south-1
+    prefix: bunker/                    # optional folder inside the bucket; bunker only sees objects below it
+    # endpoint: https://minio.internal:9000   # for S3-compatible stores (MinIO, Ceph, R2...): path-style addressing
+    # Credentials are never put in this file. They come from the usual AWS sources: AWS_ACCESS_KEY_ID /
+    # AWS_SECRET_ACCESS_KEY, ~/.aws, or the instance/task role. Give the backup credential put and list;
+    # give delete only to the machine that runs `bunker prune`. Enable bucket versioning or object lock for
+    # protection against deletion by a stolen credential.
+  azure-main:
+    type: azure
+    account: mybackupaccount           # storage account name (not a secret); or set AZURE_STORAGE_ACCOUNT
+    container: db-backups              # must already exist; bunker never creates it
+    prefix: bunker/                    # optional folder inside the container
+    # endpoint: http://127.0.0.1:10000  # Azurite emulator only (account devstoreaccount1)
+    # Credentials are never put in this file: AZURE_STORAGE_KEY (with the account), AZURE_STORAGE_SAS_TOKEN,
+    # AZURE_STORAGE_CONNECTION_STRING, or with none of these the default Azure chain (managed identity,
+    # workload identity, service principal env vars, `az login`). Prefer managed identity with the
+    # "Storage Blob Data Contributor" role scoped to the container.
+  gcs-main:
+    type: gcs
+    bucket: my-db-backups
+    prefix: bunker/                    # optional folder inside the bucket
+    # endpoint: http://127.0.0.1:4443   # a GCS emulator (fake-gcs-server) only; real GCS needs none
+    # Credentials are never put in this file: Application Default Credentials, i.e.
+    # GOOGLE_APPLICATION_CREDENTIALS (service account key file), `gcloud auth application-default login`,
+    # or the attached service account / workload identity. Grant the backup identity
+    # roles/storage.objectCreator (put) plus objectViewer (list, read); delete rights only on the prune machine.
+
+  # An SSH server. The folder must exist. Its host key must be in known_hosts: add it with
+  # `ssh-keyscan backup.example.com >> ~/.ssh/known_hosts` after checking the fingerprint.
+  # offsite:
+  #   type: sftp
+  #   host: backup.example.com
+  #   port: 22
+  #   user: bunker
+  #   path: /srv/backups                 # or relative to the login directory
+  #   identity_file: ~/.ssh/bunker_ed25519   # mode 0600, no passphrase; or: password_env: SFTP_PASSWORD
+  #   known_hosts: ~/.ssh/known_hosts
+
+defaults:
+  storage: s3-main
+  compress: zstd                       # none | gzip | zstd
+  output: table                        # table | wide | json | yaml | csv
+
+encryption:
+  enabled: true
+  recipients:
+    - age1replace_with_ops_team_public_key
+    - age1replace_with_offline_breakglass_key
+  # Create a key pair with: bunker keygen --out ~/.config/bunker/backup.key  (prints the public key)
+  # Recipients can also be ssh-ed25519 / ssh-rsa public keys. Always add an offline break-glass recipient.
+  # identity_file is only needed on machines that restore, and must not be readable by others (chmod 600):
+  # identity_file: ~/.config/bunker/backup.key
+
+signing:
+  enabled: false
+  # Create keys with: bunker keygen --type signing --out ~/.config/bunker/sign.key  (prints the public key)
+  # private_key_file: ~/.config/bunker/sign.key   # backup hosts only; chmod 600
+  # public_key: <base64 ed25519 public key>       # restore/verify hosts need only this
+
+retention:                             # applied by `bunker prune` (and the daemon); a backup is kept if ANY rule keeps it
+  keep_last: 7                         # the newest 7 good backups of each database
+  keep_within: 30d                     # and every good backup newer than 30 days
+  # The newest good backup is never deleted. Backups without a valid manifest are never deleted or counted.
+  # Try it first: bunker prune --dry-run
+
+# lock_dir: /var/lib/bunker/locks     # optional; where the locks that keep two bunker processes off one database live.
+                                       # Absolute path on a LOCAL disk (not NFS). Default: <user cache dir>/bunker/locks.
+                                       # A second `bunker backup` or `daemon` for a locked database exits with code 4.
+
+schedules:                             # used by `bunker daemon`
+  - name: orders-nightly
+    cron: "0 2 * * *"                  # 02:00 daily
+    timezone: Asia/Kolkata
+    database: orders-db
+    storage: s3-main
+  - name: analytics-6h
+    cron: "0 */6 * * *"
+    database: analytics
+    storage: local-nfs
+    compress: gzip
+
+notifications:
+  webhook:
+    url_env: BUNKER_WEBHOOK_URL        # NAME of the environment variable holding the webhook URL (it holds a token,
+                                       # so the URL itself never goes in this file). Slack, Mattermost and Discord
+                                       # incoming webhooks work as they are; anything else gets the JSON event.
+    on: [failure]                      # failure | success (default: failure). The daemon reports every run;
+                                       # use `bunker backup --notify` to report a cron-driven run.

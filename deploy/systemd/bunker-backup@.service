@@ -1,0 +1,53 @@
+# One backup of the database named by the instance: `systemctl start bunker-backup@orders.service`
+# backs up the database `orders` from /etc/bunker/config.yaml. Fire it from bunker-backup@.timer.
+# Use this OR bunker.service for a database, not both: if they overlap the later run exits 4.
+[Unit]
+Description=bunker backup of database %i
+Documentation=https://github.com/YOUR_ORG/bunker
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/bunker/config.yaml
+
+[Service]
+Type=oneshot
+User=bunker
+Group=bunker
+# --notify reports the result to notifications.webhook (if configured).
+ExecStart=/usr/local/bin/bunker backup --config /etc/bunker/config.yaml --db %i --notify
+EnvironmentFile=-/etc/bunker/bunker.env
+# A dump can run for hours; do not let a default timeout cut it. Ctrl-C style stop: SIGTERM, then 5 minutes.
+TimeoutStartSec=infinity
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=5min
+
+StateDirectory=bunker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/bunker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+#ReadWritePaths=/var/backups/bunker
+#SupplementaryGroups=docker

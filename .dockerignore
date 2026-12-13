@@ -1,0 +1,8 @@
+# Allow list: nothing else (keys, .env, local dumps) ever reaches the build context.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!scripts/install-pg-client.sh
+!scripts/install-db-client.sh

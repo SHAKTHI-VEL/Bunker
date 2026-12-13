@@ -1,0 +1,138 @@
+# Example: back up one database nightly with a Kubernetes CronJob.
+#
+#   kubectl create namespace backups
+#   kubectl -n backups create secret generic bunker-secrets \
+#     --from-literal=ORDERS_DB_PASSWORD='...' \
+#     --from-literal=BUNKER_WEBHOOK_URL='https://hooks.example.com/services/...'
+#   # S3 without keys: give the ServiceAccount an IAM role (IRSA / EKS Pod Identity). Otherwise add
+#   # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY to the secret and uncomment the two env entries below.
+#   kubectl apply -f cronjob.yaml
+#
+# Secrets are only ever referenced (secretKeyRef), never written in this file. A run you want now:
+#   kubectl -n backups create job --from=cronjob/bunker-orders manual-$(date +%s)
+#
+# Use a CronJob rather than `bunker daemon` here: Kubernetes already schedules, restarts and records each run,
+# and a lock file inside a pod cannot see other pods anyway. concurrencyPolicy: Forbid is what prevents overlap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bunker-config
+  namespace: backups
+data:
+  config.yaml: |
+    databases:
+      orders:
+        type: postgres
+        host: orders-postgres.databases.svc.cluster.local
+        port: 5432
+        database: orders
+        user: backup
+        password_env: ORDERS_DB_PASSWORD     # injected from the secret below
+        format: custom
+        executor: {type: local}              # the image carries pg_dump 14-17; bunker picks the matching one
+    storages:
+      s3-main:
+        type: s3
+        bucket: my-db-backups
+        region: ap-south-1
+        prefix: bunker/
+    defaults: {storage: s3-main, compress: zstd}
+    retention: {keep_last: 14, keep_within: 30d}
+    # Every run is a fresh pod, so locks only guard against a second process in the same pod.
+    lock_dir: /tmp/bunker/locks
+    notifications:
+      webhook:
+        url_env: BUNKER_WEBHOOK_URL
+        on: [failure]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bunker
+  namespace: backups
+  # annotations:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/bunker-backups   # IRSA
+  #   iam.gke.io/gcp-service-account: bunker@my-project.iam.gserviceaccount.com   # GKE workload identity
+automountServiceAccountToken: false   # bunker never talks to the Kubernetes API
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: bunker-orders
+  namespace: backups
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Asia/Kolkata
+  # A run still going when the next one is due: skip the new one, never overlap two dumps.
+  concurrencyPolicy: Forbid
+  # A missed start (controller down) is still run if it is less than an hour late.
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      # A dump that has not finished in 6 hours is hung: stop it (SIGTERM, then the grace period below).
+      activeDeadlineSeconds: 21600
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 604800
+      # Do not retry what retrying cannot fix: 2 usage or config error, 5 missing or too old pg_dump.
+      # Exit 3 (verification failed) and 4 (lock held) are not retried either.
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: bunker
+              operator: In
+              values: [2, 3, 4, 5]
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: bunker
+          automountServiceAccountToken: false
+          # SIGTERM makes bunker kill pg_dump and remove the partial object; the manifest of a backup that has
+          # just finished is still written. Give it time.
+          terminationGracePeriodSeconds: 300
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: bunker
+              # Pin a version (or better, a digest). Never :latest: a backup tool must not change underneath you.
+              image: ghcr.io/YOUR_ORG/bunker:0.1.0
+              imagePullPolicy: IfNotPresent
+              args: ["backup", "--config", "/etc/bunker/config.yaml", "--db", "orders", "--notify"]
+              env:
+                - name: ORDERS_DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: bunker-secrets, key: ORDERS_DB_PASSWORD}
+                - name: BUNKER_WEBHOOK_URL
+                  valueFrom:
+                    secretKeyRef: {name: bunker-secrets, key: BUNKER_WEBHOOK_URL}
+                # - name: AWS_ACCESS_KEY_ID
+                #   valueFrom:
+                #     secretKeyRef: {name: bunker-secrets, key: AWS_ACCESS_KEY_ID}
+                # - name: AWS_SECRET_ACCESS_KEY
+                #   valueFrom:
+                #     secretKeyRef: {name: bunker-secrets, key: AWS_SECRET_ACCESS_KEY}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                # bunker streams: memory is a few part buffers (32 MiB x 4 for S3), not the size of the dump.
+                requests: {cpu: 250m, memory: 256Mi}
+                limits: {memory: 512Mi}
+              volumeMounts:
+                - {name: config, mountPath: /etc/bunker, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: config
+              configMap:
+                name: bunker-config
+            - name: tmp
+              emptyDir: {}

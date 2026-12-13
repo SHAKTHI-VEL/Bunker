@@ -1,0 +1,16 @@
+# Runs bunker-backup@<database>.service on a calendar. Enable one timer per database:
+#   systemctl enable --now bunker-backup@orders.timer
+# To change the time for one database: systemctl edit bunker-backup@orders.timer
+[Unit]
+Description=Nightly bunker backup of database %i
+
+[Timer]
+OnCalendar=*-*-* 02:00:00
+# Run once at the next boot if the machine was off at 02:00.
+Persistent=true
+# Spread machines that share a schedule, so they do not all hit the database or storage at once.
+RandomizedDelaySec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

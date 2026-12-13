@@ -1,0 +1,80 @@
+# bunker as a long-running scheduler: `bunker daemon` runs the schedules: from the config.
+# Install: see deploy/README.md. For one systemd timer per database instead, use
+# bunker-backup@.service and bunker-backup@.timer.
+[Unit]
+Description=bunker database backup scheduler
+Documentation=https://github.com/YOUR_ORG/bunker
+After=network-online.target
+Wants=network-online.target
+# Never start without a config, or the unit would just fail and restart.
+ConditionPathExists=/etc/bunker/config.yaml
+# Give up after 5 failed starts in 10 minutes instead of retrying for ever.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=bunker
+Group=bunker
+ExecStart=/usr/local/bin/bunker daemon --config /etc/bunker/config.yaml
+# Secrets (password_env variables, the webhook URL, cloud credentials) live here, never in config.yaml:
+# a file the bunker user can read and nobody else (mode 0600 or root:bunker 0640). See bunker.env.example.
+EnvironmentFile=-/etc/bunker/bunker.env
+
+# A crash or a storage hiccup at start is retried. Exit codes that retrying cannot fix are not:
+# 2 usage/config error, 4 another daemon holds the lock, 5 missing or too old pg_dump.
+Restart=on-failure
+RestartSec=30s
+RestartPreventExitStatus=2 4 5
+
+# SIGTERM makes bunker cancel running backups, kill the child pg_dump, remove partial objects and
+# exit 0. A backup that has just finished still writes its manifest (up to two minutes) and a
+# webhook may take up to 30 seconds, so allow time before systemd resorts to SIGKILL.
+# mixed: SIGTERM goes to bunker only; leftover children are killed once it has exited.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=5min
+
+# Lock files and anything else bunker keeps: /var/lib/bunker (set lock_dir: /var/lib/bunker/locks in
+# the config, so a manual `sudo -u bunker bunker backup` uses the same locks as the daemon).
+StateDirectory=bunker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/bunker
+
+# Hardening. bunker needs the network, its config, its state directory and (for storage: type local)
+# the backup folder. Nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# AF_UNIX is for the Docker socket and the database's unix socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# storage: type local writes here. Uncomment and set the path(s) (a mounted NFS share works too).
+#ReadWritePaths=/var/backups/bunker
+# The docker-exec and docker-sidecar executors talk to the Docker socket, which is root-equivalent
+# access to the host. Prefer executor: local, or a socket proxy that only allows what bunker needs.
+#SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target
