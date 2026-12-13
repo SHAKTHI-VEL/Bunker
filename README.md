@@ -10,7 +10,7 @@ intact.
 
 [![Watch the 59-second video about bunker](docs/media/bunker-video.jpg)](docs/media/bunker.mp4)
 
-[Watch the video](docs/media/bunker.mp4) (59 seconds, no sound).
+[Watch the video](https://github.com/user-attachments/assets/273e2e90-b9b6-4ef9-acda-3056d3c44184).
 
 ## At a glance
 
